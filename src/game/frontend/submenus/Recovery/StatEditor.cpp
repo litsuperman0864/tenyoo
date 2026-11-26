@@ -484,6 +484,8 @@ namespace YimMenu::Submenus
 	{
 		auto menu = std::make_shared<Category>("Stat Editor");
 		auto normal = std::make_shared<Group>("Regular");
+		auto all_stats = std::make_shared<Group>("All Stats");
+		auto money_rp = std::make_shared<Group>("Money & RP");
 		auto character = std::make_shared<Group>("Character Skills");
 		auto packed = std::make_shared<Group>("Packed");
 		auto packed_range = std::make_shared<Group>("Packed Range");
@@ -532,6 +534,148 @@ namespace YimMenu::Submenus
 			if (!can_edit && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
 				ImGui::SetTooltip("This stat should not be edited by the client. Right-click to force the write anyway");
 			ImGui::EndDisabled();
+		}));
+
+		all_stats->AddItem(std::make_unique<ImGuiItem>([] {
+			if (!NativeInvoker::AreHandlersCached())
+				return ImGui::TextDisabled("Natives not cached yet");
+
+			static char filter[16]{};
+			static int page = 0;
+			static std::uint32_t selected_hash{};
+			static bool has_selection = false;
+			static StatValue value{};
+			constexpr int page_size = 24;
+
+			ImGui::TextDisabled("All registered stat hashes are listed here; use Regular to edit a stat by name.");
+			ImGui::SetNextItemWidth(220.f);
+			if (ImGui::InputText("Filter hash", filter, sizeof(filter)))
+				page = 0;
+
+			std::string filter_text(filter);
+			std::ranges::transform(filter_text, filter_text.begin(), [](unsigned char c) {
+				return static_cast<char>(std::toupper(c));
+			});
+			if (filter_text.starts_with("0X"))
+				filter_text.erase(0, 2);
+
+			int matches = 0;
+			for (const auto& stat : Pointers.StatsMgr->m_Stats)
+			{
+				auto hash_text = std::format("{:08X}", stat.m_Hash);
+				if (!filter_text.empty() && hash_text.find(filter_text) == std::string::npos)
+					continue;
+
+				if (matches >= page * page_size && matches < (page + 1) * page_size)
+				{
+					auto data = stat.m_Data;
+					auto label = std::format("0x{}  [{}]##stat_{:08X}", hash_text, data ? data->GetTypeString() : "Unknown", stat.m_Hash);
+					if (ImGui::Selectable(label.c_str(), has_selection && selected_hash == stat.m_Hash))
+					{
+						selected_hash = stat.m_Hash;
+						has_selection = true;
+						if (data)
+							ReadStat(selected_hash, value, data);
+					}
+				}
+				++matches;
+			}
+
+			ImGui::Text("Showing %d-%d of %d matching stats", matches == 0 ? 0 : page * page_size + 1, std::min((page + 1) * page_size, matches), matches);
+			ImGui::BeginDisabled(page == 0);
+			if (ImGui::Button("Previous##stat_page"))
+				--page;
+			ImGui::EndDisabled();
+			ImGui::SameLine();
+			ImGui::BeginDisabled((page + 1) * page_size >= matches);
+			if (ImGui::Button("Next##stat_page"))
+				++page;
+			ImGui::EndDisabled();
+
+			if (!has_selection)
+				return ImGui::TextDisabled("Select a stat hash to inspect or edit it");
+
+			auto data = Pointers.StatsMgr->GetStat(selected_hash);
+			if (!data)
+			{
+				has_selection = false;
+				return ImGui::TextDisabled("Selected stat is no longer available");
+			}
+
+			ImGui::Separator();
+			ImGui::Text("Selected stat: 0x%08X (%s)", selected_hash, data->GetTypeString());
+			bool can_edit = RenderStatEditor(value, data) && !data->IsControlledByNetshop();
+			if (ImGui::Button("Refresh##all_stats"))
+				ReadStat(selected_hash, value, data);
+			ImGui::SameLine();
+			ImGui::BeginDisabled(!can_edit);
+			auto write_selected = [hash = selected_hash, stat_value = value] mutable {
+				if (auto stat_data = Pointers.StatsMgr->GetStat(hash))
+					WriteStat(hash, stat_value, stat_data);
+			};
+			if (ImGui::Button("Write##all_stats"))
+			{
+				FiberPool::Push(write_selected);
+			}
+			if (ImGui::IsMouseClicked(ImGuiMouseButton_Right) && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+				FiberPool::Push(write_selected);
+			if (!can_edit && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+				ImGui::SetTooltip("This stat should not be edited by the client. Right-click to force the write anyway");
+			ImGui::EndDisabled();
+		}));
+
+		money_rp->AddItem(std::make_unique<ImGuiItem>([] {
+			if (!NativeInvoker::AreHandlersCached())
+				return ImGui::TextDisabled("Natives not cached yet");
+
+			struct EditableIntStat
+			{
+				const char* m_Label;
+				const char* m_Name;
+				int m_Value;
+			};
+			static EditableIntStat stats[] = {
+				{"Wallet", "MPX_WALLET_BALANCE", 0},
+				{"Bank", "MPX_BANK_BALANCE", 0},
+				{"RP", "MPX_CHAR_XP", 0},
+			};
+
+			for (auto& stat : stats)
+			{
+				auto info = GetStatInfo(stat.m_Name);
+				if (!info.IsValid() || (info.m_Data->GetType() != sStatData::Type::INT && info.m_Data->GetType() != sStatData::Type::UINT32))
+				{
+					ImGui::TextDisabled("%s stat unavailable or unsupported", stat.m_Label);
+					continue;
+				}
+
+				ImGui::SetNextItemWidth(180.f);
+				ImGui::InputInt(stat.m_Label, &stat.m_Value);
+				ImGui::SameLine();
+				if (ImGui::SmallButton(std::format("Refresh##{}", stat.m_Label).c_str()))
+					stat.m_Value = info.m_Data->GetInt();
+				ImGui::SameLine();
+				ImGui::BeginDisabled(info.m_Data->IsControlledByNetshop());
+				auto hash = info.m_NameHash;
+				auto value = stat.m_Value;
+				auto write_stat = [hash, value] {
+					if (auto data = Pointers.StatsMgr->GetStat(hash))
+					{
+						StatValue stat_value{};
+						stat_value.m_AsInt = value;
+						WriteStat(hash, stat_value, data);
+					}
+				};
+				if (ImGui::SmallButton(std::format("Write##{}", stat.m_Label).c_str()))
+				{
+					FiberPool::Push(write_stat);
+				}
+				if (ImGui::IsMouseClicked(ImGuiMouseButton_Right) && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+					FiberPool::Push(write_stat);
+				if (info.m_Data->IsControlledByNetshop() && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+					ImGui::SetTooltip("This stat is controlled by the netshop. Right-click to force the write anyway");
+				ImGui::EndDisabled();
+			}
 		}));
 
 		character->AddItem(std::make_unique<ImGuiItem>([] {
@@ -709,6 +853,8 @@ namespace YimMenu::Submenus
 		}));
 
 		menu->AddItem(std::move(normal));
+		menu->AddItem(std::move(all_stats));
+		menu->AddItem(std::move(money_rp));
 		menu->AddItem(std::move(character));
 		menu->AddItem(std::move(packed));
 		menu->AddItem(std::move(packed_range));
