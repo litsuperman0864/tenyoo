@@ -484,6 +484,7 @@ namespace YimMenu::Submenus
 	{
 		auto menu = std::make_shared<Category>("Stat Editor");
 		auto normal = std::make_shared<Group>("Regular");
+		auto character = std::make_shared<Group>("Character Skills");
 		auto packed = std::make_shared<Group>("Packed");
 		auto packed_range = std::make_shared<Group>("Packed Range");
 		auto from_clipboard = std::make_shared<Group>("From Clipboard");
@@ -531,6 +532,99 @@ namespace YimMenu::Submenus
 			if (!can_edit && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
 				ImGui::SetTooltip("This stat should not be edited by the client. Right-click to force the write anyway");
 			ImGui::EndDisabled();
+		}));
+
+		character->AddItem(std::make_unique<ImGuiItem>([] {
+			if (!NativeInvoker::AreHandlersCached())
+				return ImGui::TextDisabled("Natives not cached yet");
+
+			struct CharacterSkill
+			{
+				const char* m_Label;
+				const char* m_Stat;
+				float m_Value;
+			};
+
+			static CharacterSkill skills[] = {
+				{"Stamina", "MPX_SCRIPT_INCREASE_STAM", 0.f},
+				{"Strength", "MPX_SCRIPT_INCREASE_STRENGTH", 0.f},
+				{"Lung Capacity", "MPX_SCRIPT_INCREASE_LUNG", 0.f},
+				{"Flying", "MPX_SCRIPT_INCREASE_FLYING", 0.f},
+				{"Shooting", "MPX_SCRIPT_INCREASE_SHOOTING", 0.f},
+				{"Driving", "MPX_SCRIPT_INCREASE_DRIVING", 0.f},
+				{"Stealth", "MPX_SCRIPT_INCREASE_STEALTH", 0.f},
+			};
+
+			for (auto& skill : skills)
+			{
+				auto info = GetStatInfo(skill.m_Stat);
+				if (!info.IsValid())
+					continue;
+
+				ImGui::SetNextItemWidth(220.f);
+				ImGui::SliderFloat(skill.m_Label, &skill.m_Value, 0.f, 100.f, "%.0f", ImGuiSliderFlags_AlwaysClamp);
+				ImGui::SameLine();
+				if (ImGui::SmallButton(std::format("Write##{}", skill.m_Label).c_str()))
+				{
+					auto hash = info.m_NameHash;
+					auto value = skill.m_Value;
+					FiberPool::Push([hash, value] {
+						StatValue stat_value{};
+						stat_value.m_AsFloat[0] = value;
+						auto data = Pointers.StatsMgr->GetStat(hash);
+						if (data)
+							WriteStat(hash, stat_value, data);
+					});
+				}
+			}
+
+			if (ImGui::Button("Refresh All"))
+			{
+				for (auto& skill : skills)
+				{
+					auto info = GetStatInfo(skill.m_Stat);
+					if (info.IsValid() && info.m_Data->GetType() == sStatData::Type::FLOAT)
+						skill.m_Value = info.m_Data->GetFloat();
+				}
+			}
+			ImGui::SameLine();
+			if (ImGui::Button("Max All"))
+			{
+				for (auto& skill : skills)
+					skill.m_Value = 100.f;
+
+				FiberPool::Push([] {
+					for (const auto& skill : skills)
+					{
+						auto info = GetStatInfo(skill.m_Stat);
+						if (info.IsValid())
+						{
+							StatValue stat_value{};
+							stat_value.m_AsFloat[0] = 100.f;
+							WriteStat(info.m_NameHash, stat_value, info.m_Data);
+						}
+					}
+				});
+			}
+			ImGui::SameLine();
+			if (ImGui::Button("Reset All"))
+			{
+				for (auto& skill : skills)
+					skill.m_Value = 0.f;
+
+				FiberPool::Push([] {
+					for (const auto& skill : skills)
+					{
+						auto info = GetStatInfo(skill.m_Stat);
+						if (info.IsValid())
+						{
+							StatValue stat_value{};
+							stat_value.m_AsFloat[0] = 0.f;
+							WriteStat(info.m_NameHash, stat_value, info.m_Data);
+						}
+					}
+				});
+			}
 		}));
 
 		packed->AddItem(std::make_unique<ImGuiItem>([] {
@@ -615,6 +709,7 @@ namespace YimMenu::Submenus
 		}));
 
 		menu->AddItem(std::move(normal));
+		menu->AddItem(std::move(character));
 		menu->AddItem(std::move(packed));
 		menu->AddItem(std::move(packed_range));
 		menu->AddItem(std::move(from_clipboard));
